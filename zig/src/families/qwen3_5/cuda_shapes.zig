@@ -14,6 +14,7 @@ pub const Shape = struct {
     rows: bool = false, // a readout piece: every row through the last layer and the final norm, no head
     paged: bool = false,
     mt2: bool = false,
+    w2: bool = false, // local patch (cuda_decode_dispatch.zig): tf_q35_attn_rows8_w2_whole in place of attn_rows8_whole
     join: bool = false, // a paged forward whose streams share pages (Seg.share): the rows kernels' join variants
     unread: bool = false, // a prompt chunk nothing reads: its last layer stops at the state writes
     /// In a MTP prompt cut, rows before this local index are not consumed by the drafter.
@@ -30,7 +31,7 @@ pub const Shape = struct {
 
     pub fn key(s: Shape) u64 {
         // Captured shapes only: prompt tap_from is live; a window bucket's rows fit the low byte.
-        return @as(u32, @as(u8, @intCast(s.total))) | @as(u32, s.nseg) << 8 | @as(u32, @intFromBool(s.record)) << 16 | @as(u32, @intFromBool(s.prompt)) << 17 | @as(u32, @intFromBool(s.taps)) << 18 | @as(u32, s.slots) << 19 | @as(u32, @intFromBool(s.hidden)) << 27 | @as(u32, @intFromBool(s.paged)) << 28 | @as(u32, @intFromBool(s.mt2)) << 29 | @as(u32, @intFromBool(s.rows)) << 30 | @as(u32, @intFromBool(s.part == .head)) << 31 | @as(u64, @intFromBool(s.join)) << 32;
+        return @as(u32, @as(u8, @intCast(s.total))) | @as(u32, s.nseg) << 8 | @as(u32, @intFromBool(s.record)) << 16 | @as(u32, @intFromBool(s.prompt)) << 17 | @as(u32, @intFromBool(s.taps)) << 18 | @as(u32, s.slots) << 19 | @as(u32, @intFromBool(s.hidden)) << 27 | @as(u32, @intFromBool(s.paged)) << 28 | @as(u32, @intFromBool(s.mt2)) << 29 | @as(u32, @intFromBool(s.rows)) << 30 | @as(u32, @intFromBool(s.part == .head)) << 31 | @as(u64, @intFromBool(s.join)) << 32 | @as(u64, @intFromBool(s.w2)) << 33;
     }
 };
 
@@ -110,6 +111,8 @@ test "every captured verify shape keys its own graph: a shape after another neve
 pub fn launch(e: anytype, shape: Shape) !void {
     // a prompt chunk's GEMMs (a window's rows keep one-row steps' bits) dwarf its launches: never captured
     if (e.learning != null or e.pockets.any() or shape.prompt) return e.body(shape);
+    // local patch: TF_QWEN_DECODE_VERIFY compares on the host after each dispatched layer: uncaptured
+    if (@import("cuda_decode_dispatch.zig").verifyOn() and shape.record) return e.body(shape);
     const gop = try e.graphs.getOrPut(e.gpa, shape.key());
     if (!gop.found_existing) {
         errdefer _ = e.graphs.remove(shape.key());

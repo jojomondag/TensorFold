@@ -126,9 +126,14 @@ pub fn body(e: *E.Engine, shape: anytype) !void {
                     const groups = (total + tile_rows - 1) / tile_rows;
                     const rows_args = .{ geo, e.qn, t_segs, t_rows, t_anc, @as(c_int, ai), t_params, @as(f32, 1.0 / 16.0), @as(c_int, @intCast(total)), e.pm, e.pl, e.po };
                     if (e.kv8) {
+                        // local patch (cuda_decode_dispatch.zig): shape.w2 takes tf_q35_attn_rows8_w2_whole, the same bits
+                        const dd = @import("cuda_decode_dispatch.zig");
+                        const verify = dd.verifyOn() and shape.record;
+                        if (verify) try dd.clear(e);
                         try launch(e, if (shape.paged) e.fp8.attn_partial else e.fp8.attn_partial8_whole, sig.attn_partial8, .{ total, max_chunks, g.kv_heads }, .{ 128, 1, 1 }, args);
-                        const rows_fn = if (shape.mt2) (if (shape.paged) e.mt2.paged else e.mt2.whole) else (if (shape.join) e.fp8.attn_rows_join else if (shape.paged) e.fp8.attn_rows else e.fp8.attn_rows8_whole);
-                        try launch(e, rows_fn, sig.attn_rows8, .{ groups, max_chunks, g.kv_heads }, .{ if (shape.mt2) @as(usize, 128) else 256, 1, 1 }, rows_args);
+                        const rows_fn = if (shape.w2) e.mt2.w2whole else if (shape.mt2) (if (shape.paged) e.mt2.paged else e.mt2.whole) else (if (shape.join) e.fp8.attn_rows_join else if (shape.paged) e.fp8.attn_rows else e.fp8.attn_rows8_whole);
+                        try launch(e, rows_fn, sig.attn_rows8, .{ groups, max_chunks, g.kv_heads }, .{ if (shape.mt2 or shape.w2) @as(usize, 128) else 256, 1, 1 }, rows_args);
+                        if (verify) try dd.check(e, shape.mt2, shape.w2, shape.paged, @as(c_int, ai), args, rows_args, total, (total + 64 / group - 1) / (64 / group));
                     } else {
                         const rows_only = attention.rowsOnly(e.attention_all_rows, prompt, total);
                         const bf16_rows_args = .{ geo, e.qn, t_segs, t_rows, t_anc, @as(c_int, ai), t_params, @as(f32, 1.0 / 16.0), @as(c_int, @intCast(total)), e.pm, e.pl, e.po, rows_only };

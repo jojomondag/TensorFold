@@ -7,11 +7,15 @@ pub const Mt2 = struct {
     enabled: bool = false,
     paged: cuda.Function,
     whole: cuda.Function,
+    // local patch (engine-1.2.10-decode, cuda_decode_dispatch.zig): the w2 kernel, the verify mode's diff and fault
+    w2whole: cuda.Function,
+    diff: cuda.Function,
+    flip: cuda.Function,
 
     /// From the loaded qwen35_kv8 module; `TF_CUDA_TEST_ATTN_MT2` may force the tile on or off.
     pub fn resolve(mod: cuda.Module, sm: u32, sms: usize, dense27: bool) !Mt2 {
         const on = try cuda.sm120_test_override.select("TF_CUDA_TEST_ATTN_MT2", sm, sms);
-        return .{ .enabled = on and dense27, .paged = try mod.function("tf_q35_attn_rows8_mt2"), .whole = try mod.function("tf_q35_attn_rows8_mt2_whole") };
+        return .{ .enabled = on and dense27, .paged = try mod.function("tf_q35_attn_rows8_mt2"), .whole = try mod.function("tf_q35_attn_rows8_mt2_whole"), .w2whole = try mod.function("tf_q35_attn_rows8_w2_whole"), .diff = try mod.function("tf_q35_decode_diff"), .flip = try mod.function("tf_q35_decode_flip") };
     }
 };
 

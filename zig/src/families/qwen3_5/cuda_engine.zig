@@ -535,6 +535,10 @@ pub const Engine = struct {
         shape.paged = @import("cuda_attention.zig").hasPages(segs);
         shape.join = shape.paged and caches.anyShares(parts);
         shape.mt2 = @import("cuda_shapes.zig").useMt2(e.mt2.enabled, e.kv8, !record, total, parts.len, parts[0].cache.len);
+        // local patch (engine-1.2.10-decode): TF_QWEN_DECODE_DISPATCH's bit-identical decode attention kernels
+        const dd = @import("cuda_decode_dispatch.zig");
+        if (record and dd.knob()) dd.choose(&shape, e.kv8, total, parts.len, parts[0].cache.len);
+        dd.live_rows = total;
         if (e.learning != null or e.pockets.any()) {
             shape.total = @intCast(total);
             shape.nseg = @intCast(parts.len); // the exact path: uncaptured at the live counts
@@ -551,6 +555,7 @@ pub const Engine = struct {
     pub fn land(e: *Engine, parts: []const Part, keep: Keep, total: usize) !void {
         const g = e.g;
         const heads: usize = if (keep.verifies()) total else 1;
+        if (keep == .draws or keep == .logits) try @import("cuda_decode_dispatch.zig").dump(e, heads); // local patch, test switch
         if (keep == .draws or keep == .logits) try e.penalties.apply(e.d, &e.draws, e.stream, e.logits, g.vocab) else e.penalties.clear();
         switch (keep) {
             .hidden => try e.stream.synchronize(), // mapped layer inputs are ready before the learner reads them

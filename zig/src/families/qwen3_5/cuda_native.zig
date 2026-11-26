@@ -465,7 +465,10 @@ pub const Lanes = struct {
             try self.e.penalties.window(self.gpa, stream, cache.len, token);
             try self.e.penalties.row(self.gpa, 0, stream.penalties, &.{});
         }
+        const dd = @import("cuda_decode_dispatch.zig"); // local patch, test switch TF_QWEN_DECODE_DUMP
+        const base: u64 = if (dd.dumpPath() != null) dd.prefixKey(stream.context.items, cache.len) else 0;
         try self.e.forward(&.{.{ .cache = cache, .rows = 1, .undo = self.e.learning != null }}, &.{token}, .{ .draws = &.{pick(stream.sampling, position)} });
+        if (dd.dumpPath() != null) dd.record(base, &.{token}, dd.row_hash[0]);
         cache.last = null;
         return self.e.tokens[0];
     }
@@ -517,7 +520,35 @@ pub const Lanes = struct {
             }
             // structured output draws on the host, over each row's logits with its mask applied
             const started = if (self.trace != null) std.Io.Clock.awake.now(self.io) else std.Io.Timestamp.zero;
+            // local patch, test switch TF_QWEN_DECODE_DUMP: each window's prefix keyed before the forward moves the caches
+            const dd = @import("cuda_decode_dispatch.zig");
+            var bases: [E.max_segs]u64 = undefined;
+            if (dd.dumpPath() != null) for (windows[at..][0..n], 0..) |w, i| {
+                bases[i] = dd.prefixKey(w.stream.context.items, parts[i].cache.len);
+            };
             try self.e.forward(parts[0..n], ids[0..total], if (masked) .logits else .{ .draws = picks[0..total] });
+            if (dd.dumpPath() != null) {
+                var row0: usize = 0;
+                for (windows[at..][0..n], 0..) |w, i| {
+                    for (0..w.rows()) |r| {
+                        // the row's path: its ancestors' tokens from the window's first row, then its own
+                        var path: [E.most_window]u32 = undefined;
+                        var chain: [E.most_window]usize = undefined;
+                        var len: usize = 0;
+                        var x: i32 = @intCast(r);
+                        while (x >= 0) : (x = if (w.parents) |ps| ps[@intCast(x)] else x - 1) {
+                            chain[len] = @intCast(x);
+                            len += 1;
+                        }
+                        for (0..len) |k| {
+                            const row = chain[len - 1 - k];
+                            path[k] = if (row == 0) w.pending else w.tokens[row - 1];
+                        }
+                        dd.record(bases[i], path[0..len], dd.row_hash[row0 + r]);
+                    }
+                    row0 += w.rows();
+                }
+            }
             if (self.trace) |x| {
                 const ns = started.durationTo(std.Io.Clock.awake.now(self.io)).toNanoseconds();
                 const bucket = if (self.e.learning != null or self.e.pockets.any()) 0 else E.Engine.Shape.init(total, n, true, self.e.n_taps > 0, 1).total;
