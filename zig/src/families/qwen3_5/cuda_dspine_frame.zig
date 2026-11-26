@@ -107,6 +107,8 @@ fn table(d: anytype, s: *Spine, b: Bufs, rows: usize, logits: u64, spanned: bool
 
 /// One DSpine frame for `items`: block, bridge, head over the drafted rows and final_norm * raw rows, table, selection.
 pub fn forward(d: anytype, s: *Spine, items: []const dr.Hold, contexts: []const *draft.Ctx) !void {
+    const attribution = if (comptime @import("profile").round_attribution.enabled) @import("cuda").round_attribution.scope(.candidate_frame) else {};
+    defer if (comptime @import("profile").round_attribution.enabled) attribution.end();
     const c = d.c;
     const e = d.e;
     const B = items.len * c.block;
