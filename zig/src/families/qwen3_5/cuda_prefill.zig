@@ -273,6 +273,29 @@ test "a solo pass merges cold chunks of 2048 rows or more up to its rows; marks 
     try t.expectEqual(2 * m, soloEnd(10 * m, &.{}, &f, 3 * m - 1, &.{})); // whole chunks only, never past the rows
 }
 
+var fwd_log_cached: ?bool = null;
+fn fwdLog() bool {
+    if (fwd_log_cached) |v| return v;
+    const v = if (std.c.getenv("TF_QWEN_FWD_LOG")) |x| std.mem.eql(u8, std.mem.span(x), "1") else false;
+    fwd_log_cached = v;
+    return v;
+}
+var force_cap_cached: ?u32 = null;
+fn forcedCap(max_rows: u32) u32 {
+    const c = force_cap_cached orelse blk: {
+        const v: u32 = if (std.c.getenv("TF_QWEN_FORCE_STEP_ROWS")) |x| std.fmt.parseInt(u32, std.mem.span(x), 10) catch 0 else 0;
+        force_cap_cached = v;
+        break :blk v;
+    };
+    if (c == 0) return max_rows;
+    return if (max_rows == 0) c else @min(max_rows, c);
+}
+fn monoNs() i128 {
+    var t: std.c.timespec = undefined;
+    _ = std.c.clock_gettime(std.c.CLOCK.MONOTONIC, &t);
+    return @as(i128, t.sec) * std.time.ns_per_s + t.nsec;
+}
+
 pub fn run(self: anytype, stream: *lanes.Stream) !void {
     var f = try opening(self, stream, false);
     defer f.deinit();
@@ -426,12 +449,22 @@ pub fn chunk(self: anytype, stream: *lanes.Stream, f: *Fill, max_rows: u32) !boo
     }
     var images: ?E.Images = if (f.media) |m| .{ .features = m.features.ptr, .src = m.src, .pos = m.pos } else null;
     // TF_QWEN35_CHUNK_SOLO: a lone uncapped text pass merges cold chunks; a yield-checked (warm) pass keeps the grid
+    const cap_rows = forcedCap(max_rows);
     const rows = self.e.scratch_rows;
-    const solo = max_rows == 0 and rows > E.grid_rows and stream.yield_check == null and f.media == null and
+    const solo = cap_rows == 0 and rows > E.grid_rows and stream.yield_check == null and f.media == null and
         !cuda_solo.othersDecode(self, stream);
     const marks = if (f.kept) |k| k.marks else stream.reuse.marks;
-    const end = if (solo) soloEnd(ids.len, stream.chunks, f, rows, marks) else capped(ids.len, stream.chunks, f, max_rows);
+    const end = if (solo) soloEnd(ids.len, stream.chunks, f, rows, marks) else capped(ids.len, stream.chunks, f, cap_rows);
     const forward_end = targetForwardEnd(f.at, end, f.mtp_tap_from, f.stepped, f.direct_mtp_norm);
+    // local patch (splitk-exact), test switches: TF_QWEN_FORCE_STEP_ROWS caps every step; TF_QWEN_FWD_LOG=1 logs each prompt
+    // forward's rows, start, ms and exact-split layers
+    const P = @import("cuda_prompt.zig");
+    const log = fwdLog();
+    const calls0 = P.exact_calls;
+    const t0: i128 = if (log) blk: {
+        try self.e.stream.synchronize();
+        break :blk monoNs();
+    } else 0;
     if (comptime @hasField(EngineType, "mtp_prompt")) {
         const previous_tap = self.e.mtp_prompt.setForPrompt(f.mtp_tap_from, forward_end, f.direct_mtp_norm, f.mtp_prompt_taps);
         defer self.e.mtp_prompt.restoreTapConfig(previous_tap);
@@ -441,6 +474,10 @@ pub fn chunk(self: anytype, stream: *lanes.Stream, f: *Fill, max_rows: u32) !boo
     } else {
         const unread = forward_end < ids.len and prompt_tail.unread(self.e, images != null);
         try self.e.forward(&.{.{ .cache = cache, .rows = forward_end - f.at, .images = if (images) |*im| im else null }}, ids[f.at..forward_end], if (unread) .none else .last);
+    }
+    if (log) {
+        try self.e.stream.synchronize();
+        std.log.info("fwdlog: rows {d} at {d} exact {d} ms {d:.2} verified {d}", .{ forward_end - f.at, f.at, P.exact_calls - calls0, @as(f64, @floatFromInt(monoNs() - t0)) / 1e6, P.verified });
     }
     if (comptime @TypeOf(self.e) == *E.Engine and @hasField(@TypeOf(self.*), "last_mtp_normed")) {
         if (f.direct_mtp_norm) {
@@ -466,6 +503,13 @@ pub fn chunk(self: anytype, stream: *lanes.Stream, f: *Fill, max_rows: u32) !boo
         if (stream.reuse.hook) |k| k.at(k.ptr, stream, @intCast(forward_end));
     }
     if (forward_end < ids.len) return false;
+    // local patch (splitk-exact), test switch: TF_QWEN_LOGIT_DUMP=FILE appends each prompt's last-row logits
+    if (std.c.getenv("TF_QWEN_LOGIT_DUMP")) |path| {
+        if (std.c.fopen(path, "ab")) |fp| {
+            _ = std.c.fwrite(@ptrCast(cache.logits.ptr), 2, cache.logits.len, fp);
+            _ = std.c.fclose(fp);
+        }
+    }
     // the reply's rows rotate past the image prompt's positions (rope_delta)
     if (f.media) |m| cache.delta = m.delta;
     if (self.pages) |p| p.log(ids.len, stream.cached);

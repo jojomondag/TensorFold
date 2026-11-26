@@ -362,3 +362,27 @@ template __global__ void tf_prefill_attention::hpattn_whole_kernel<256, 8, 2, 2>
 template __global__ void tf_prefill_attention::hpattn8_whole_kernel<256, 8, 2, 2>(const __nv_bfloat16* __restrict__,
     const uint8_t* __restrict__, const uint8_t* __restrict__, const float* __restrict__, const float* __restrict__,
     __nv_bfloat16* __restrict__, int, int, int, int, int, float, int);
+
+// Local patch (engine-splitk-exact, TF_QWEN_PROMPT_SPLITK): hpattn8(_whole)_kernel<256, 8, 2, 2>'s rows bit for bit
+// for prompt chunks of at most 64 rows (groups of 16), the keys spread over many blocks (prefill_attention_exact.cuh).
+#include "prefill_attention_exact.cuh"
+template __global__ void tf_prefill_attention_exact::scores_kernel<0, false>(const __nv_bfloat16* __restrict__, const uint8_t* __restrict__,
+    const uint8_t* __restrict__, const float* __restrict__, const float* __restrict__, int, int, int, int, int, float, int,
+    const int* __restrict__, long long, int, int, int, int, int, float*, const float*, uint32_t* __restrict__, float* __restrict__);
+template __global__ void tf_prefill_attention_exact::scores_kernel<1, false>(const __nv_bfloat16* __restrict__, const uint8_t* __restrict__,
+    const uint8_t* __restrict__, const float* __restrict__, const float* __restrict__, int, int, int, int, int, float, int,
+    const int* __restrict__, long long, int, int, int, int, int, float*, const float*, uint32_t* __restrict__, float* __restrict__);
+template __global__ void tf_prefill_attention_exact::scores_kernel<0, true>(const __nv_bfloat16* __restrict__, const uint8_t* __restrict__,
+    const uint8_t* __restrict__, const float* __restrict__, const float* __restrict__, int, int, int, int, int, float, int,
+    const int* __restrict__, long long, int, int, int, int, int, float*, const float*, uint32_t* __restrict__, float* __restrict__);
+template __global__ void tf_prefill_attention_exact::scores_kernel<1, true>(const __nv_bfloat16* __restrict__, const uint8_t* __restrict__,
+    const uint8_t* __restrict__, const float* __restrict__, const float* __restrict__, int, int, int, int, int, float, int,
+    const int* __restrict__, long long, int, int, int, int, int, float*, const float*, uint32_t* __restrict__, float* __restrict__);
+template __global__ void tf_prefill_attention_exact::chain_kernel<false>(const __nv_bfloat16* __restrict__, const uint8_t* __restrict__,
+    const uint8_t* __restrict__, const float* __restrict__, const float* __restrict__, int, int, int, int, int, float, int,
+    const int* __restrict__, long long, int, int, int, int, const uint32_t* __restrict__, const float* __restrict__, const float* __restrict__,
+    __nv_bfloat16* __restrict__);
+template __global__ void tf_prefill_attention_exact::chain_kernel<true>(const __nv_bfloat16* __restrict__, const uint8_t* __restrict__,
+    const uint8_t* __restrict__, const float* __restrict__, const float* __restrict__, int, int, int, int, int, float, int,
+    const int* __restrict__, long long, int, int, int, int, const uint32_t* __restrict__, const float* __restrict__, const float* __restrict__,
+    __nv_bfloat16* __restrict__);
