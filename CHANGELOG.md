@@ -4,7 +4,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
-- CUDA Qwen3.8-27B: `TF_Q35_DFLASH_CONTEXT_HOLD=1` tries shorter DFlash2 proposal passes below 16384 cached target tokens, retaining N15 and the existing target verifier; off by default and not performance-qualified.
+- CUDA Qwen3.8-27B: `TF_Q35_DFLASH_CONTEXT_HOLD=1` tries shorter DFlash2 proposal passes below 16384 processed target-context tokens, retaining N15 and the existing target verifier; off by default and not performance-qualified.
 
 - Tools: `pr_check` refuses a new import from one model family into another (today's edges are the baseline and may only shrink; qwen3 to llama is allowed), beside its existing import-cycle ratchet (fixes #4804). Thanks to @jschmied for the proposal.
 
